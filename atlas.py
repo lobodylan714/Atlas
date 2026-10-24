@@ -3,7 +3,11 @@ import speech_recognition as sr
 import pyttsx3
 import subprocess
 import webbrowser
+import json
+import os
 from datetime import datetime
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 import unicodedata
 from memoria import (
     lembrar,
@@ -116,6 +120,94 @@ def pesquisar_internet(comando):
     return None
 
 
+historico_conversa = []
+
+
+def conversar_com_openai(comando):
+    chave = os.environ.get("OPENAI_API_KEY")
+    if not chave and os.name == "nt":
+        import winreg
+
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER, "Environment"
+            ) as chave_registro:
+                chave, _ = winreg.QueryValueEx(
+                    chave_registro, "OPENAI_API_KEY"
+                )
+        except FileNotFoundError:
+            chave = None
+
+    if not chave:
+        return (
+            "Não encontrei a chave da OpenAI. Configure OPENAI_API_KEY "
+            "nas variáveis de ambiente do Windows."
+        )
+
+    mensagens = [
+        {"role": "user", "content": pergunta}
+        if papel == "user"
+        else {"role": "assistant", "content": pergunta}
+        for papel, pergunta in historico_conversa[-10:]
+    ]
+    mensagens.append({"role": "user", "content": comando})
+
+    requisicao = Request(
+        "https://api.openai.com/v1/responses",
+        data=json.dumps(
+            {
+                "model": "gpt-4o-mini",
+                "instructions": (
+                    "Você é Atlas, um assistente pessoal. "
+                    "Responda em português do Brasil de forma clara e concisa."
+                ),
+                "input": mensagens,
+                "max_output_tokens": 300,
+            }
+        ).encode("utf-8"),
+        headers={
+            "Authorization": f"Bearer {chave}",
+            "Content-Type": "application/json",
+        },
+        method="POST",
+    )
+
+    try:
+        with urlopen(requisicao, timeout=30) as resposta_http:
+            dados = json.loads(resposta_http.read().decode("utf-8"))
+    except HTTPError as erro:
+        print(f"Erro da API OpenAI: HTTP {erro.code}")
+        return (
+            "Não consegui obter uma resposta da OpenAI. "
+            "Verifique se a chave é válida e se sua conta pode usar a API."
+        )
+    except (URLError, TimeoutError):
+        return (
+            "Não consegui conectar à OpenAI. "
+            "Verifique sua conexão com a internet."
+        )
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return "A OpenAI enviou uma resposta que não consegui interpretar."
+
+    texto = dados.get("output_text", "")
+    if not texto:
+        texto = "".join(
+            parte.get("text", "")
+            for item in dados.get("output", [])
+            for parte in item.get("content", [])
+            if parte.get("type") == "output_text"
+        )
+
+    if not texto:
+        return "A OpenAI não retornou uma resposta de texto."
+
+    historico_conversa.extend(
+        (("user", comando), ("assistant", texto))
+    )
+    del historico_conversa[:-20]
+    return texto.strip()
+
+
 def responder(comando):
     if not comando:
         return True
@@ -200,7 +292,7 @@ def responder(comando):
             )
 
     else:
-        resposta = "Ainda não sei responder isso. Vamos me ensinar!"
+        resposta = conversar_com_openai(comando)
 
     falar(resposta)
     return True
