@@ -126,6 +126,13 @@ def consultar_memoria():
     return "Aqui está o que lembro. " + ". ".join(partes)
 
 
+def consultar_nome():
+    memoria = carregar_memoria()
+    if memoria["nome"]:
+        return f"Seu nome é {memoria['nome']}."
+    return "Ainda não sei seu nome. Como você se chama?"
+
+
 def esquecer_informacao(termo):
     termo = termo.strip().casefold()
     memoria = carregar_memoria()

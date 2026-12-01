@@ -1,6 +1,11 @@
 
 import speech_recognition as sr
-import pyttsx3
+import sounddevice as sd
+import soundfile as sf
+import tempfile
+import sys
+import time
+import re
 import subprocess
 import webbrowser
 import json
@@ -9,26 +14,95 @@ from datetime import datetime
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 import unicodedata
+from ia_atlas import perguntar_ia
 from memoria import (
     lembrar,
     consultar_memoria,
+    consultar_nome,
     esquecer_memoria,
     esquecer_informacao
 )
 
 def falar(texto):
-    print(f"🐺 Atlas: {texto}")
-    voz = pyttsx3.init("sapi5")
-    voz.setProperty(
-        "voice",
-        r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Speech\Voices\Tokens\TTS_MS_PT-BR_MARIA_11.0",
+    modelo = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "modelos",
+        "pt_BR-faber-medium.onnx"
     )
-    voz.setProperty("rate", 160)
-    voz.setProperty("volume", 1.0)
-    voz.say(texto)
-    voz.runAndWait()
-    voz.stop()
-    print("🔊 Fala concluída!")
+
+    arquivo_audio = None
+
+    try:
+        with tempfile.NamedTemporaryFile(
+            suffix=".wav", delete=False
+        ) as arquivo:
+            arquivo_audio = arquivo.name
+
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "piper",
+                "-m",
+                modelo,
+                "-f",
+                arquivo_audio
+            ],
+            input=texto + "\n",
+            text=True,
+            capture_output=True,
+            check=True
+        )
+
+        audio, frequencia = sf.read(
+            arquivo_audio,
+            dtype="float32"
+        )
+
+        palavras = texto.split()
+        duracao = len(audio) / frequencia
+
+        grupos = []
+        grupo_atual = []
+
+        for palavra in palavras:
+            grupo_atual.append(palavra)
+
+            if (
+                len(grupo_atual) >= 4
+                or palavra.endswith((".", "!", "?", ",", ";", ":"))
+            ):
+                grupos.append(" ".join(grupo_atual))
+                grupo_atual = []
+
+        if grupo_atual:
+            grupos.append(" ".join(grupo_atual))
+
+        pesos = [len(grupo) for grupo in grupos]
+        peso_total = sum(pesos)
+
+        print("🐺 Atlas: ", end="", flush=True)
+
+        sd.play(audio, frequencia)
+
+        for i, grupo in enumerate(grupos):
+            print(grupo, end=" ", flush=True)
+
+            tempo_grupo = duracao * pesos[i] / peso_total
+            time.sleep(tempo_grupo)
+
+        sd.wait()
+        print("\n🔊 Fala concluída!")
+
+    except Exception as erro:
+        print("\nErro na reprodução da voz:", erro)
+
+        if isinstance(erro, subprocess.CalledProcessError):
+            print(erro.stderr)
+
+    finally:
+        if arquivo_audio and os.path.exists(arquivo_audio):
+            os.remove(arquivo_audio)
 
 
 def ouvir():
@@ -124,88 +198,17 @@ historico_conversa = []
 
 
 def conversar_com_openai(comando):
-    chave = os.environ.get("OPENAI_API_KEY")
-    if not chave and os.name == "nt":
-        import winreg
-
-        try:
-            with winreg.OpenKey(
-                winreg.HKEY_CURRENT_USER, "Environment"
-            ) as chave_registro:
-                chave, _ = winreg.QueryValueEx(
-                    chave_registro, "OPENAI_API_KEY"
-                )
-        except FileNotFoundError:
-            chave = None
-
-    if not chave:
-        return (
-            "Não encontrei a chave da OpenAI. Configure OPENAI_API_KEY "
-            "nas variáveis de ambiente do Windows."
-        )
-
-    mensagens = [
-        {"role": "user", "content": pergunta}
-        if papel == "user"
-        else {"role": "assistant", "content": pergunta}
-        for papel, pergunta in historico_conversa[-10:]
-    ]
-    mensagens.append({"role": "user", "content": comando})
-
-    requisicao = Request(
-        "https://api.openai.com/v1/responses",
-        data=json.dumps(
-            {
-                "model": "gpt-4o-mini",
-                "instructions": (
-                    "Você é Atlas, um assistente pessoal. "
-                    "Responda em português do Brasil de forma clara e concisa."
-                ),
-                "input": mensagens,
-                "max_output_tokens": 300,
-            }
-        ).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {chave}",
-            "Content-Type": "application/json",
-        },
-        method="POST",
+    resposta = perguntar_ia(
+        comando,
+        historico=historico_conversa
     )
-
-    try:
-        with urlopen(requisicao, timeout=30) as resposta_http:
-            dados = json.loads(resposta_http.read().decode("utf-8"))
-    except HTTPError as erro:
-        print(f"Erro da API OpenAI: HTTP {erro.code}")
-        return (
-            "Não consegui obter uma resposta da OpenAI. "
-            "Verifique se a chave é válida e se sua conta pode usar a API."
-        )
-    except (URLError, TimeoutError):
-        return (
-            "Não consegui conectar à OpenAI. "
-            "Verifique sua conexão com a internet."
-        )
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        return "A OpenAI enviou uma resposta que não consegui interpretar."
-
-    texto = dados.get("output_text", "")
-    if not texto:
-        texto = "".join(
-            parte.get("text", "")
-            for item in dados.get("output", [])
-            for parte in item.get("content", [])
-            if parte.get("type") == "output_text"
-        )
-
-    if not texto:
-        return "A OpenAI não retornou uma resposta de texto."
-
-    historico_conversa.extend(
-        (("user", comando), ("assistant", texto))
-    )
-    del historico_conversa[:-20]
-    return texto.strip()
+    if resposta and not resposta.startswith("Não consegui"):
+        historico_conversa.extend([
+            ("user", comando),
+            ("assistant", resposta)
+        ])
+        del historico_conversa[:-20]
+    return resposta
 
 
 def responder(comando):
@@ -261,6 +264,14 @@ def responder(comando):
 
     elif "seu nome" in comando_normalizado:
         resposta = "Meu nome é Atlas, seu assistente pessoal."
+
+    elif any(frase in comando_normalizado for frase in (
+        "qual e meu nome",
+        "qual meu nome",
+        "voce sabe meu nome",
+        "como eu me chamo"
+    )):
+        resposta = consultar_nome()
 
     elif "horas" in comando_normalizado:
         hora = datetime.now().strftime("%H:%M")
