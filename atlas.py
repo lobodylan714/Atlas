@@ -17,6 +17,7 @@ from urllib.request import Request, urlopen
 import unicodedata
 from ia_atlas import perguntar_ia
 from interface import InterfaceAtlas
+from comandos import executar_comando
 from memoria import (
     lembrar,
     consultar_memoria,
@@ -31,6 +32,7 @@ interface = InterfaceAtlas()
 def falar(texto):
     interface.mostrar_resposta(texto)
     interface.mudar_estado("FALANDO")
+
     modelo = os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
         "modelos",
@@ -38,6 +40,7 @@ def falar(texto):
     )
 
     arquivo_audio = None
+    monitor_thread = None
 
     try:
         with tempfile.NamedTemporaryFile(
@@ -88,9 +91,40 @@ def falar(texto):
         pesos = [len(grupo) for grupo in grupos]
         peso_total = sum(pesos)
 
+        # Monitoramento da intensidade real da voz
+        def acompanhar_audio():
+            tamanho_bloco = max(1, int(frequencia * 0.04))
+            inicio_audio = time.perf_counter()
+
+            for inicio in range(0, len(audio), tamanho_bloco):
+                trecho = audio[inicio:inicio + tamanho_bloco]
+
+                if len(trecho) == 0:
+                    continue
+
+                rms = float((trecho ** 2).mean()) ** 0.5
+                nivel = min(1.0, rms * 5)
+
+                interface.atualizar_audio(nivel)
+
+                tempo_alvo = inicio / frequencia
+                tempo_atual = time.perf_counter() - inicio_audio
+                espera = tempo_alvo - tempo_atual
+
+                if espera > 0:
+                    time.sleep(espera)
+
+            interface.atualizar_audio(0)
+
         print("🐺 Atlas: ", end="", flush=True)
 
         sd.play(audio, frequencia)
+
+        monitor_thread = threading.Thread(
+            target=acompanhar_audio,
+            daemon=True
+        )
+        monitor_thread.start()
 
         for i, grupo in enumerate(grupos):
             print(grupo, end=" ", flush=True)
@@ -99,6 +133,10 @@ def falar(texto):
             time.sleep(tempo_grupo)
 
         sd.wait()
+
+        if monitor_thread:
+            monitor_thread.join(timeout=1)
+
         print("\n🔊 Fala concluída!")
 
     except Exception as erro:
@@ -108,8 +146,11 @@ def falar(texto):
             print(erro.stderr)
 
     finally:
+        interface.atualizar_audio(0)
+
         if arquivo_audio and os.path.exists(arquivo_audio):
             os.remove(arquivo_audio)
+
         interface.mudar_estado("PRONTO")
 
 
@@ -224,6 +265,13 @@ def responder(comando):
         return True
 
     comando = comando.strip().lower()
+    if comando.startswith("atlas"):
+        restante = comando[5:]
+        if not restante or restante[0].isspace() or restante[0] in ",:;.!?-":
+            comando = restante.lstrip(" ,:;.!?-")
+    if not comando:
+        return True
+
     comando_normalizado = "".join(
         caractere
         for caractere in unicodedata.normalize("NFD", comando)
@@ -289,19 +337,25 @@ def responder(comando):
         falar("Até mais! Encerrando o Atlas.")
         return False
 
-    elif (
-        comando_normalizado in ("pesquise", "pesquisar", "pesquisa", "procure")
-        or comando_normalizado.startswith(
-            ("pesquise ", "pesquisar ", "pesquisa ", "procure ")
-        )
-    ):
-        resposta = pesquisar_internet(comando)
+    # Pesquisas no Google e YouTube
+    elif comando_normalizado.startswith((
+        "pesquise ", "pesquisar ", "pesquisa ",
+        "procure ", "procura ", "busque "
+    )):
+        resposta = executar_comando(comando)
+
+        if resposta is None:
+            resposta = pesquisar_internet(comando)
+
         if resposta is None:
             resposta = "Diga o que você quer pesquisar."
 
-    elif ("abra" in comando_normalizado or "abrir" in comando_normalizado
-          or "abre" in comando_normalizado):
-        resposta = abrir_programa(comando)
+    # Abrir sites e programas
+    elif comando_normalizado.startswith(("abra ", "abrir ", "abre ")):
+        resposta = executar_comando(comando)
+
+        if resposta is None:
+            resposta = abrir_programa(comando)
 
         if resposta is None:
             resposta = (

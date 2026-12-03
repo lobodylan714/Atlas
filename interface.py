@@ -32,6 +32,7 @@ class InterfaceAtlas:
         self.estado = "PRONTO"
         self.fila = queue.Queue()
         self.resposta_atual = "Olá. Estou pronto para ajudar."
+        self.nivel_audio = 0.0
 
         self.iniciar_interface()
 
@@ -454,10 +455,14 @@ class InterfaceAtlas:
             )
 
             if self.estado == "FALANDO":
-                tamanho = 18 + movimento * 18
+                tamanho = (
+                    5
+                    + self.nivel_audio * 48
+                    + movimento * (2 + self.nivel_audio * 10)
+                )
 
             elif self.estado == "OUVINDO":
-                tamanho = 15 + movimento * 12
+                tamanho = 10 + movimento * 8
 
             elif self.estado == "PROCESSANDO":
                 tamanho = 12 + movimento * 5
@@ -689,6 +694,9 @@ class InterfaceAtlas:
 
     def mostrar_resposta(self, texto):
         self.fila.put(("resposta", texto))
+
+    def atualizar_audio(self, nivel):
+        self.nivel_audio = max(0.0, min(1.0, nivel))
 
     def processar_fila(self):
         while not self.fila.empty():
