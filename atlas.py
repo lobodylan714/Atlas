@@ -2,6 +2,7 @@
 import speech_recognition as sr
 import sounddevice as sd
 import soundfile as sf
+import threading
 import tempfile
 import sys
 import time
@@ -15,6 +16,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 import unicodedata
 from ia_atlas import perguntar_ia
+from interface import InterfaceAtlas
 from memoria import (
     lembrar,
     consultar_memoria,
@@ -23,7 +25,12 @@ from memoria import (
     esquecer_informacao
 )
 
+interface = InterfaceAtlas()
+
+
 def falar(texto):
+    interface.mostrar_resposta(texto)
+    interface.mudar_estado("FALANDO")
     modelo = os.path.join(
         os.path.dirname(os.path.abspath(__file__)),
         "modelos",
@@ -103,6 +110,7 @@ def falar(texto):
     finally:
         if arquivo_audio and os.path.exists(arquivo_audio):
             os.remove(arquivo_audio)
+        interface.mudar_estado("PRONTO")
 
 
 def ouvir():
@@ -308,9 +316,20 @@ def responder(comando):
     falar(resposta)
     return True
 
-falar("Olá! Eu sou o Atlas e estou falando com você.")
+def executar_atlas():
+    falar("Olá! Atlas iniciado. Como posso ajudar?")
+    while True:
+        interface.mudar_estado("OUVINDO")
+        comando = ouvir()
+        if not comando:
+            continue
+        interface.mudar_estado("PROCESSANDO")
+        if not responder(comando):
+            break
 
-while True:
-    comando = ouvir()
-    if not responder(comando):
-        break
+
+threading.Thread(
+    target=executar_atlas,
+    daemon=True
+).start()
+interface.iniciar()
